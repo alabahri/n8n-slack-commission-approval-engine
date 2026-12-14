@@ -1,0 +1,540 @@
+{
+  "name": "01 - Hourly Meeting Commission Audit & Slack Approval Dispatch",
+  "description": "Hourly Mon-Fri (09:00-20:00) HubSpot meeting audit checking 6-month company meeting history for duplicate payout prevention, posting interactive Slack approval cards, and emailing final rep outcomes.",
+  "nodes": [
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"statut_prime\",\n          \"operator\": \"EQ\",\n          \"value\": \"a_valider\"\n        },\n        {\n          \"propertyName\": \"prime_alerte_slack\",\n          \"operator\": \"NOT_HAS_PROPERTY\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"dealname\",\n    \"hubspot_owner_id\",\n    \"date_du_rdv\",\n    \"source_du_rdv\",\n    \"fonction_interlocuteur\",\n    \"besoin_recrutement\",\n    \"postes_evoques\",\n    \"associe_present\",\n    \"compte_rendu_rdv\",\n    \"statut_prime\",\n    \"hs_date_entered_presentationscheduled\"\n  ],\n  \"limit\": 100\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1264,
+        528
+      ],
+      "id": "7fccc869-31f2-4f03-8246-9c10e0dcc67a",
+      "name": "A1. Fetch Unreviewed Meeting Deals"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "results",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -1056,
+        528
+      ],
+      "id": "299a080c-de7d-447e-8dc2-96089680d3b1",
+      "name": "A2. Split Deals"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v4/objects/deals/{{ $json.id }}/associations/companies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -848,
+        528
+      ],
+      "id": "d906f0a7-f3d4-4e60-99f2-b8b818976b40",
+      "name": "A3. Fetch Associated Company ID"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'associations.company', operator: 'EQ', value: String($('A3. Fetch Associated Company ID').item.json.results?.[0]?.toObjectId || '0') }, { propertyName: 'hs_date_entered_presentationscheduled', operator: 'GTE', value: String($now.minus(6, 'months').toMillis()) }] }], properties: ['dealname'], limit: 20 }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -448,
+        528
+      ],
+      "id": "e104fc5a-a911-4bde-be62-6bafac0d1ac5",
+      "name": "A4. Check 6-Month Company Meeting History"
+    },
+    {
+      "parameters": {
+        "jsCode": "const STAGE = 'presentationscheduled';\nconst ASSOCIES = ['OWNER_ID_PARTNER_1', 'OWNER_ID_PARTNER_2'];       // Partner One, Partner Two\nconst SOURCES_NON_ELIGIBLES = ['agence'];\nconst DELAI_HEURES = 96;                          // 72 h + marge fuseau\n\nconst PRENOMS = { 'OWNER_ID_PARTNER_1': 'Partner One', 'OWNER_ID_REP_1': 'Rep 1', 'OWNER_ID_REP_2': 'Rep 2',\n                  'OWNER_ID_REP_3': 'Rep 3', 'OWNER_ID_REP_4': 'Rep 4', 'OWNER_ID_REP_5': 'Rep 5',\n                  'OWNER_ID_PARTNER_2': 'Partner Two', 'OWNER_ID_REP_6': 'Rep 6' };\nconst LIB_SOURCE = { prospection_recruteur: 'Prospection', inbound: 'Inbound',\n                     reseau: 'Réseau - Recommandation', agence: 'Agence' };\nconst LIB_BESOIN = { actif: 'Actif (poste ouvert)', sous_3_mois: 'Prévu sous 3 mois',\n                     aucun: 'Pas de besoin identifié' };\nconst LIB_FONCTION = { drh_rrh: 'DRH - RRH', dirigeant: 'Dirigeant',\n                       manager: 'Hiring Manager',\n                       charge_recrutement: 'Chargé de recrutement', autre: 'Autre' };\nconst LIB_ASSOCIE = { partner_two: 'Partner Two', partner_one: 'Partner One', aucun: 'Aucun' };\n\nconst deals = $('A2. Split Deals').all();\nconst societes = $(\"A3b. Fetch Company Name\").all();\nconst out = [];\n\nfor (let i = 0; i < deals.length; i++) {\n  const deal = deals[i].json;\n  const p = deal.properties || {};\n  const histo = (items[i] && items[i].json.results) || [];\n  const doublons = histo.filter(d => String(d.id) !== String(deal.id));\n\n  let statut = null;                 // écrit dans HubSpot si non nul\n  const points = [];                 // points d'attention pour Slack\n  const estAssocie = ASSOCIES.includes(String(p.hubspot_owner_id));\n\n  // --- Décisions automatiques ---\n  if (SOURCES_NON_ELIGIBLES.includes(p.source_du_rdv) || estAssocie) {\n    statut = 'non_eligible';\n  }\n\n  // --- Points d'attention (arbitrage humain) ---\n  if (!statut) {\n    if (doublons.length > 0) {\n      points.push('Doublon : ' + doublons.length + ' RDV sur cette entreprise depuis 6 mois');\n    }\n    if (p.associe_present === 'aucun') points.push('Aucun associé présent au RDV');\n    if (p.besoin_recrutement === 'aucun') points.push('Aucun besoin de recrutement identifié');\n    if (p.date_du_rdv && p['hs_date_entered_' + STAGE]) {\n      const h = (new Date(p['hs_date_entered_' + STAGE]).getTime()\n               - new Date(p.date_du_rdv).getTime()) / 3600000;\n      if (h > DELAI_HEURES) points.push('Saisie tardive (~' + Math.round(h / 24) + ' j après le RDV)');\n    }\n  }\n\n  // nom de l'entreprise associée, repli sur le nom de la transaction\n  const soc = (societes[i] && societes[i].json.properties) || {};\n  const entreprise = soc.name || p.dealname || '(entreprise inconnue)';\n\n  // date du RDV au format français\n  let dateRdv = '-';\n  if (p.date_du_rdv) {\n    const d = String(p.date_du_rdv).slice(0, 10).split('-');\n    dateRdv = d[2] + '/' + d[1] + '/' + d[0];\n  }\n\n  out.push({ json: {\n    id: deal.id,\n    dealname: p.dealname || '(sans nom)',\n    entreprise: entreprise,\n    owner_id: p.hubspot_owner_id || '',\n    recruteur: PRENOMS[String(p.hubspot_owner_id)] || 'Recruteur inconnu',\n    est_associe: estAssocie,\n    source: LIB_SOURCE[p.source_du_rdv] || p.source_du_rdv || '-',\n    fonction: LIB_FONCTION[p.fonction_interlocuteur] || '-',\n    besoin: LIB_BESOIN[p.besoin_recrutement] || '-',\n    postes: p.postes_evoques || '-',\n    associe: LIB_ASSOCIE[p.associe_present] || '-',\n    date_rdv: dateRdv,\n    statut_prime: statut,\n    points: points,\n    a_publier: !estAssocie,\n  }});\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -256,
+        528
+      ],
+      "id": "cfeee2bb-3820-469d-acd1-c2a95c79a8d3",
+      "name": "A5. Evaluate Commission Eligibility Rules"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: Object.assign({ prime_alerte_slack: $now.toISO() }, $json.statut_prime ? { statut_prime: $json.statut_prime } : {}) }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -64,
+        528
+      ],
+      "id": "c1faa536-e89b-4719-9ffe-fccee988ad6c",
+      "name": "A6. Update Eligibility & Mark Published"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "0f483d77-1b3e-49eb-8cb8-15d50b7a6c3c",
+              "leftValue": "={{ $('A5. Evaluate Commission Eligibility Rules').item.json.a_publier }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        128,
+        528
+      ],
+      "id": "41cf05ee-ad00-4eb1-b279-7bddc8d70b95",
+      "name": "A7. Post Interactive Slack Card?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"statut_prime\",\n          \"operator\": \"IN\",\n          \"values\": [\n            \"validee\",\n            \"refusee\"\n          ]\n        },\n        {\n          \"propertyName\": \"prime_notif_recruteur\",\n          \"operator\": \"NOT_HAS_PROPERTY\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\n    \"dealname\",\n    \"hubspot_owner_id\",\n    \"statut_prime\",\n    \"motif_refus_prime\",\n    \"date_du_rdv\"\n  ],\n  \"limit\": 100\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1264,
+        752
+      ],
+      "id": "f97aaf87-3cb1-4583-a058-3790830b19ff",
+      "name": "B1. Fetch Unnotified Decisions"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "results",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -1056,
+        752
+      ],
+      "id": "d925708b-b1c8-4837-b807-98ad384bc159",
+      "name": "B2. Split Decided Deals"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/owners/{{ $json.properties.hubspot_owner_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -848,
+        752
+      ],
+      "id": "0b63820c-162e-432b-aeef-ed3e950b0d31",
+      "name": "B3. Fetch Rep Email"
+    },
+    {
+      "parameters": {
+        "jsCode": "const LIB_MOTIF = {\n  associe_absent: \"aucun associé n'était présent au rendez-vous.\",\n  pas_de_besoin: \"aucun besoin de recrutement n'a été identifié.\",\n  doublon: \"l'entreprise a déjà été rencontrée il y a moins de 6 mois.\",\n  non_decisionnaire: \"l'interlocuteur n'était pas décisionnaire.\",\n  hors_delai: 'la transaction a été saisie plus de 72 h après le rendez-vous.',\n  autre: 'les critères de la prime ne sont pas réunis.',\n};\n\nconst deals = $('B2. Split Decided Deals').all();\nconst out = [];\n\nfor (let i = 0; i < deals.length; i++) {\n  const p = deals[i].json.properties || {};\n  const owner = items[i].json;\n  if (!owner || !owner.email) continue;\n\n  const prenom = owner.firstName || '';\n  const valide = p.statut_prime === 'validee';\n\n  // nom d'entreprise déduit du nom de transaction (« Atlanse x s26 » -> « Atlanse »)\n  const entreprise = String(p.dealname || 'ce prospect').replace(/^[^\\p{L}\\p{N}]+/u, '').split(/\\s+x\\s+/i)[0].trim() || 'ce prospect';\n\n  // date au format français\n  let rdv = '';\n  if (p.date_du_rdv) {\n    const d = String(p.date_du_rdv).slice(0, 10).split('-');\n    rdv = ' du ' + d[2] + '/' + d[1] + '/' + d[0];\n  }\n\n  const sujet = valide\n    ? '💸 Prime de RDV validée [' + entreprise + ']'\n    : '❌ Prime de RDV refusée [' + entreprise + ']';\n\n  const corps = valide\n    ? 'Bonjour ' + prenom + ',\\n\\n'\n      + 'Ton rendez-vous avec ' + entreprise + rdv + ' est validé.\\n'\n      + \"Tu bénéficies donc d'une prime de 100 € HT, récupérable dès la fin du mois.\\n\\n\"\n      + 'Félicitations 🎉\\n\\n'\n      + '📄 Pour la facturation, ajoute ce rendez-vous à ta facture de fin de mois sur une ligne dédiée :\\n'\n      + '- Libellé : Génération de RDV qualifié\\n'\n      + '- Détail : ' + entreprise + ' - RDV' + rdv + '\\n'\n      + '- Montant : 100,00 € HT\\n\\n'\n      + 'Si tu as plusieurs rendez-vous validés dans le mois, regroupe-les sur une seule facture, avec une ligne par rendez-vous, séparée de tes honoraires de recrutement.'\n    : 'Bonjour ' + prenom + ',\\n\\n'\n      + 'Ton rendez-vous avec ' + entreprise + rdv + \" n'ouvre pas droit à la prime :\\n\"\n      + (LIB_MOTIF[p.motif_refus_prime] || 'les critères de la prime ne sont pas réunis.') + '\\n\\n'\n      + \"Rien n'est perdu, l'entreprise reste dans ton pipe. La prochaine fois sera la bonne.\";\n\n  out.push({ json: { deal_id: deals[i].json.id, email: owner.email,\n                     sujet: sujet, corps: corps } });\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        752
+      ],
+      "id": "4261cd74-1f8e-48d9-904e-5b2c61a31295",
+      "name": "B4. Render Rep Decision Email"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $('B4. Render Rep Decision Email').item.json.deal_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { prime_notif_recruteur: $now.toISO() } }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -256,
+        752
+      ],
+      "id": "5379b4c7-76b5-4bce-ba41-06b8bc3ef1f2",
+      "name": "B6. Mark Decision Notified"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_ADMIN_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "admin"
+        },
+        "text": "=✨ *Nouvel entretien réalisé par {{ $('A5. Evaluate Commission Eligibility Rules').item.json.recruteur }} avec {{ $('A5. Evaluate Commission Eligibility Rules').item.json.entreprise }}*  [{{ $('A5. Evaluate Commission Eligibility Rules').item.json.statut_prime === 'non_eligible' ? ':no_entry: Non éligible' : ($('A5. Evaluate Commission Eligibility Rules').item.json.points.length ? ':warning: À arbitrer' : ':hourglass: À valider') }}]\n_RDV du {{ $('A5. Evaluate Commission Eligibility Rules').item.json.date_rdv }} · Origine : {{ $('A5. Evaluate Commission Eligibility Rules').item.json.source }}_\n\n- Besoin en recrutement : {{ $('A5. Evaluate Commission Eligibility Rules').item.json.besoin }}\n- Postes évoqués : {{ $('A5. Evaluate Commission Eligibility Rules').item.json.postes }}\n- Fonction de l'interlocuteur : {{ $('A5. Evaluate Commission Eligibility Rules').item.json.fonction }}\n- Associé présent : {{ $('A5. Evaluate Commission Eligibility Rules').item.json.associe }}\n{{ $('A5. Evaluate Commission Eligibility Rules').item.json.points.length ? '\\n:warning: ' + $('A5. Evaluate Commission Eligibility Rules').item.json.points.join('\\n:warning: ') + '\\n' : '' }}\n<https://app-eu1.hubspot.com/contacts/YOUR_HUBSPOT_PORTAL_ID/record/0-3/{{ $('A5. Evaluate Commission Eligibility Rules').item.json.id }}|📂 Ouvrir dans HubSpot>   ·   <https://YOUR_N8N_INSTANCE_URL/webhook/commission-decision?t=YOUR_WEBHOOK_APPROVAL_SECRET&deal={{ $('A5. Evaluate Commission Eligibility Rules').item.json.id }}&action=valider|✅ Valider la prime>   ·   <https://YOUR_N8N_INSTANCE_URL/webhook/commission-decision?t=YOUR_WEBHOOK_APPROVAL_SECRET&deal={{ $('A5. Evaluate Commission Eligibility Rules').item.json.id }}&action=refuser|❌ Refuser>",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        352,
+        528
+      ],
+      "id": "1961198b-1830-4b0a-a37f-99fcbfd6cc6c",
+      "name": "A8. Post Slack Approval Card (#ops-admin)",
+      "webhookId": "webhook-id-placeholder-1"
+    },
+    {
+      "parameters": {
+        "fromEmail": "AcmeOps Recruiting automation@example.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $json.sujet }}",
+        "emailFormat": "text",
+        "text": "={{ $json.corps }}",
+        "options": {
+          "appendAttribution": false,
+          "ccEmail": "ops-lead@example.com, partner@example.com",
+          "replyTo": "ops-lead@example.com"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        -448,
+        752
+      ],
+      "id": "44f9fbb4-0b35-43b7-875b-b075a472f9c9",
+      "name": "B5. Send Decision Email to Rep",
+      "webhookId": "webhook-id-placeholder-2"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.results?.[0]?.toObjectId || '0' }}?properties=name",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -640,
+        528
+      ],
+      "id": "38f255a0-d055-4fe1-8b01-2c3559a7508c",
+      "name": "A3b. Fetch Company Name"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9-20 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1488,
+        640
+      ],
+      "id": "1e19cc23-69c2-4ff8-941f-65842f502747",
+      "name": "Hourly Schedule (09:00-20:00 Mon-Fri)"
+    }
+  ],
+  "connections": {
+    "A1. Fetch Unreviewed Meeting Deals": {
+      "main": [
+        [
+          {
+            "node": "A2. Split Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A2. Split Deals": {
+      "main": [
+        [
+          {
+            "node": "A3. Fetch Associated Company ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A3. Fetch Associated Company ID": {
+      "main": [
+        [
+          {
+            "node": "A3b. Fetch Company Name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A4. Check 6-Month Company Meeting History": {
+      "main": [
+        [
+          {
+            "node": "A5. Evaluate Commission Eligibility Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A5. Evaluate Commission Eligibility Rules": {
+      "main": [
+        [
+          {
+            "node": "A6. Update Eligibility & Mark Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A6. Update Eligibility & Mark Published": {
+      "main": [
+        [
+          {
+            "node": "A7. Post Interactive Slack Card?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A7. Post Interactive Slack Card?": {
+      "main": [
+        [
+          {
+            "node": "A8. Post Slack Approval Card (#ops-admin)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "B1. Fetch Unnotified Decisions": {
+      "main": [
+        [
+          {
+            "node": "B2. Split Decided Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "B2. Split Decided Deals": {
+      "main": [
+        [
+          {
+            "node": "B3. Fetch Rep Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "B3. Fetch Rep Email": {
+      "main": [
+        [
+          {
+            "node": "B4. Render Rep Decision Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "B4. Render Rep Decision Email": {
+      "main": [
+        [
+          {
+            "node": "B5. Send Decision Email to Rep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "B5. Send Decision Email to Rep": {
+      "main": [
+        [
+          {
+            "node": "B6. Mark Decision Notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A3b. Fetch Company Name": {
+      "main": [
+        [
+          {
+            "node": "A4. Check 6-Month Company Meeting History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hourly Schedule (09:00-20:00 Mon-Fri)": {
+      "main": [
+        [
+          {
+            "node": "A1. Fetch Unreviewed Meeting Deals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "B1. Fetch Unnotified Decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "commissions"
+    },
+    {
+      "name": "slack"
+    },
+    {
+      "name": "hubspot"
+    }
+  ]
+}

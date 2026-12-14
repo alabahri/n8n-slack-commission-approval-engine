@@ -1,0 +1,441 @@
+{
+  "name": "02 - Interactive Slack One-Click Commission Decision Webhook",
+  "description": "Signed webhook handler for Slack approve/reject links with idempotency lock via HubSpot property history, rejection-reason picker UI, and instant HTML confirmation.",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "commission-decision",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -1328,
+        16
+      ],
+      "id": "fbc5305a-8960-4b4b-82a6-f035c2388082",
+      "name": "Slack Interactive Decision Webhook",
+      "webhookId": "webhook-id-placeholder-1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const TOKEN = 'YOUR_WEBHOOK_APPROVAL_SECRET';\nconst BASE = 'https://YOUR_N8N_INSTANCE_URL/webhook/commission-decision';\n\nconst MOTIFS = {\n  associe_absent: 'Aucun associé présent',\n  pas_de_besoin: 'Aucun besoin identifié',\n  doublon: 'Entreprise déjà rencontrée il y a moins de 6 mois',\n  non_decisionnaire: 'Interlocuteur non décisionnaire',\n  hors_delai: 'Saisie hors délai',\n  autre: 'Autre',\n};\n\nconst q = $json.query || {};\nconst deal = String(q.deal || '').replace(/\\D/g, '');\nconst action = String(q.action || '');\nconst motif = String(q.motif || '');\nconst confirme = String(q.confirm || '') === '1';\nconst jetonOk = String(q.t) === TOKEN && !!deal;\nconst lien = BASE + '?t=' + TOKEN + '&deal=' + deal;\n\n// Les liens publiés dans Slack n'écrivent jamais rien à l'ouverture :\n// ils affichent une page, et c'est le clic sur cette page qui décide.\n// Un robot qui ouvre le lien (aperçu Slack, antivirus) ne voit que la page.\nconst page = (titre, texte, liens) => '<!doctype html><meta charset=\"utf-8\">'\n  + '<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>' + titre + '</title>'\n  + '<style>body{font-family:-apple-system,Arial,sans-serif;background:#f8f5ef;margin:0;padding:48px 16px;color:#111}'\n  + '.c{max-width:420px;margin:0 auto;background:#fff;border:1px solid #e3ded4;border-radius:14px;padding:24px}'\n  + 'h1{font-size:18px;margin:0 0 4px}p{color:#555;font-size:13px;margin:0 0 20px}'\n  + 'a{display:block;padding:12px 14px;margin-bottom:8px;border:1px solid #e3ded4;border-radius:10px;'\n  + 'color:#111;text-decoration:none;font-size:14px}a:hover{background:#f8f5ef}'\n  + 'a.ok{background:#111;color:#fff;border-color:#111;text-align:center;font-weight:600}a.ok:hover{background:#333}</style>'\n  + '<div class=\"c\"><h1>' + titre + '</h1><p>' + texte + '</p>' + liens + '</div>';\n\nlet mode = 'invalide', statut = '', libelle = '', html = '';\n\nif (jetonOk && action === 'valider' && confirme) {\n  mode = 'ecrire'; statut = 'validee'; libelle = 'validée';\n} else if (jetonOk && action === 'valider') {\n  mode = 'choisir';\n  html = page('Valider la prime ?', 'Le recruteur sera prévenu par mail au prochain passage horaire.',\n    '<a class=\"ok\" href=\"' + lien + '&action=valider&confirm=1\">✅ Confirmer la validation</a>'\n    + '<a href=\"https://app-eu1.hubspot.com/contacts/YOUR_HUBSPOT_PORTAL_ID/record/0-3/' + deal + '\">📂 Revoir la transaction dans HubSpot</a>');\n} else if (jetonOk && action === 'refuser' && MOTIFS[motif]) {\n  mode = 'ecrire'; statut = 'refusee'; libelle = 'refusée';\n} else if (jetonOk && action === 'refuser') {\n  mode = 'choisir';\n  html = page('Motif du refus', 'Le motif choisi sera envoyé au recruteur.',\n    Object.keys(MOTIFS).map(k => '<a href=\"' + lien + '&action=refuser&motif=' + k + '\">' + MOTIFS[k] + '</a>').join(''));\n}\n\nreturn [{ json: { mode, deal_id: deal, statut, motif, libelle, html } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1104,
+        16
+      ],
+      "id": "5d608dee-30bc-4d58-8d0f-c0ca025dc266",
+      "name": "Validate Token & Parse Decision Params"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "e2a1b3c4-3333-4d5e-8f60-112233445566",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "choisir",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        16
+      ],
+      "id": "601d185e-a063-46cf-9e01-33c58461af2b",
+      "name": "Needs Rejection Reason Picker?"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "content-type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -656,
+        -80
+      ],
+      "id": "4d45b9d8-0610-41c2-89e8-d1b87cdf0d4c",
+      "name": "Respond Rejection Reason Form HTML"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "e2a1b3c4-6666-4d5e-8f60-112233445566",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "ecrire",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        112
+      ],
+      "id": "0abda40e-dcb8-4f36-b637-d61d9edb39b1",
+      "name": "Valid Signed Link?"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $('Validate Token & Parse Decision Params').item.json.deal_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: Object.assign({ statut_prime: $('Validate Token & Parse Decision Params').item.json.statut }, $('Validate Token & Parse Decision Params').item.json.motif ? { motif_refus_prime: $('Validate Token & Parse Decision Params').item.json.motif } : {}) }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16,
+        112
+      ],
+      "id": "f8c0938d-6bf0-48fc-abb3-63b934855918",
+      "name": "HubSpot - Write Commission Decision"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "content-type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        464,
+        112
+      ],
+      "id": "d4d89d1a-2513-4a99-8bc1-6cff053bef45",
+      "name": "Respond Confirmation HTML"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Lien invalide ou expiré.",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -432,
+        208
+      ],
+      "id": "d9abea4d-cf8f-49d1-8910-a65c842336d9",
+      "name": "Respond 403 Invalid Link"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.deal_id }}?properties=statut_prime,motif_refus_prime,dealname&propertiesWithHistory=statut_prime",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -432,
+        16
+      ],
+      "name": "HubSpot - Read Current Commission Status",
+      "id": "2e588fe6-ae75-472e-93a8-84d8c88f7f53"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7c1d2e3-0001-4a5b-9c6d-deja00decide",
+              "leftValue": "={{ ['validee', 'refusee'].includes($json.properties?.statut_prime) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        16
+      ],
+      "name": "Already Decided? (Idempotency Check)",
+      "id": "b211f983-b830-4c03-acc2-f626642b1288"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.html }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "content-type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        -80
+      ],
+      "name": "Respond Already Decided HTML",
+      "id": "b7ff49fb-996f-4817-8c01-10632f6fffb2"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const d = $json;\nconst p = d.properties || {};\nconst statut = p.statut_prime;\nconst valide = statut === 'validee';\n\nconst MOTIFS = {\n  associe_absent: 'Aucun associé présent',\n  pas_de_besoin: 'Aucun besoin identifié',\n  doublon: 'Entreprise déjà rencontrée il y a moins de 6 mois',\n  non_decisionnaire: 'Interlocuteur non décisionnaire',\n  hors_delai: 'Saisie hors délai',\n  autre: 'Autre',\n};\n\n// historique trié du plus récent au plus ancien : on remonte tant que la valeur est la même,\n// pour retrouver le moment où le statut a pris sa valeur actuelle\nconst histo = (d.propertiesWithHistory?.statut_prime || [])\n  .slice().sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));\nlet quand = '';\nfor (const h of histo) {\n  if (h.value !== statut) break;\n  quand = h.timestamp;\n}\nconst dateTxt = quand\n  ? DateTime.fromISO(quand, { zone: 'Europe/Paris' }).toFormat(\"dd/LL/yyyy 'à' HH'h'mm\")\n  : '';\n\nconst esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst icone = valide ? '✅' : '❌';\nconst titre = valide ? 'Prime déjà validée' : 'Prime déjà refusée';\nconst quandTxt = dateTxt ? '<p class=\"q\">Décision prise le ' + dateTxt + '</p>' : '';\nconst motifTxt = !valide && p.motif_refus_prime\n  ? '<p class=\"m\">Motif : ' + esc(MOTIFS[p.motif_refus_prime] || p.motif_refus_prime) + '</p>' : '';\n\nconst html = '<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>' + titre + '</title>'\n  + '<style>body{font-family:-apple-system,Arial,sans-serif;background:#f8f5ef;margin:0;padding:48px 16px;color:#111}'\n  + '.c{max-width:420px;margin:0 auto;background:#fff;border:1px solid #e3ded4;border-radius:14px;padding:28px 24px;text-align:center}'\n  + '.i{font-size:36px;margin-bottom:8px}h1{font-size:19px;margin:0 0 6px}'\n  + '.d{color:#555;font-size:13px;margin:0 0 18px}.q{font-size:15px;font-weight:600;margin:0 0 6px}'\n  + '.m{font-size:14px;margin:0 0 6px}.f{color:#888;font-size:12px;margin:18px 0 0;padding-top:14px;border-top:1px solid #eee}</style>'\n  + '<div class=\"c\"><div class=\"i\">' + icone + '</div><h1>' + titre + '</h1>'\n  + '<p class=\"d\">' + esc(p.dealname) + '</p>' + quandTxt + motifTxt\n  + '<p class=\"f\">Aucune modification n\\'a été faite. Tu peux fermer cet onglet.</p></div>';\n\nreturn { json: { html } };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        -80
+      ],
+      "name": "Render Already-Decided Audit Page",
+      "id": "eb5b112f-1f29-404a-8b15-433bd0d0e0fa"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const dec = $('Validate Token & Parse Decision Params').item.json;\nconst avant = $('HubSpot - Read Current Commission Status').item.json.properties || {};\nconst ok = $json.properties?.statut_prime === dec.statut;\nconst valide = dec.statut === 'validee';\n\nconst MOTIFS = {\n  associe_absent: 'Aucun associé présent',\n  pas_de_besoin: 'Aucun besoin identifié',\n  doublon: 'Entreprise déjà rencontrée il y a moins de 6 mois',\n  non_decisionnaire: 'Interlocuteur non décisionnaire',\n  hors_delai: 'Saisie hors délai',\n  autre: 'Autre',\n};\n\nconst esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst quand = DateTime.now().setZone('Europe/Paris').toFormat(\"dd/LL/yyyy 'à' HH'h'mm\");\n\nlet icone, titre, corps;\nif (!ok) {\n  icone = '⚠️';\n  titre = 'Décision non enregistrée';\n  corps = '<p class=\"m\">HubSpot a refusé la modification. Réessaie, ou change le statut directement dans HubSpot.</p>';\n} else {\n  icone = valide ? '✅' : '❌';\n  titre = valide ? 'Prime validée' : 'Prime refusée';\n  corps = '<p class=\"q\">Le ' + quand + '</p>'\n    + (!valide && dec.motif ? '<p class=\"m\">Motif : ' + esc(MOTIFS[dec.motif] || dec.motif) + '</p>' : '')\n    + '<p class=\"n\">Le recruteur sera prévenu par mail au prochain passage horaire (9h-20h en semaine).</p>';\n}\n\nconst html = '<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>' + titre + '</title>'\n  + '<style>body{font-family:-apple-system,Arial,sans-serif;background:#f8f5ef;margin:0;padding:48px 16px;color:#111}'\n  + '.c{max-width:420px;margin:0 auto;background:#fff;border:1px solid #e3ded4;border-radius:14px;padding:28px 24px;text-align:center}'\n  + '.i{font-size:36px;margin-bottom:8px}h1{font-size:19px;margin:0 0 6px}'\n  + '.d{color:#555;font-size:13px;margin:0 0 18px}.q{font-size:15px;font-weight:600;margin:0 0 6px}'\n  + '.m{font-size:14px;margin:0 0 6px}.n{color:#555;font-size:13px;margin:12px 0 0}'\n  + '.f{color:#888;font-size:12px;margin:18px 0 0;padding-top:14px;border-top:1px solid #eee}</style>'\n  + '<div class=\"c\"><div class=\"i\">' + icone + '</div><h1>' + titre + '</h1>'\n  + '<p class=\"d\">' + esc(avant.dealname) + '</p>' + corps\n  + '<p class=\"f\">Tu peux fermer cet onglet.</p></div>';\n\nreturn { json: { html } };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        112
+      ],
+      "name": "Render Decision Confirmation HTML",
+      "id": "bbb89896-1065-4e3a-b001-2f9a930d3344"
+    }
+  ],
+  "connections": {
+    "Slack Interactive Decision Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Token & Parse Decision Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Token & Parse Decision Params": {
+      "main": [
+        [
+          {
+            "node": "Needs Rejection Reason Picker?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Rejection Reason Picker?": {
+      "main": [
+        [
+          {
+            "node": "Respond Rejection Reason Form HTML",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Valid Signed Link?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Signed Link?": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Read Current Commission Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 403 Invalid Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Write Commission Decision": {
+      "main": [
+        [
+          {
+            "node": "Render Decision Confirmation HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Read Current Commission Status": {
+      "main": [
+        [
+          {
+            "node": "Already Decided? (Idempotency Check)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Decided? (Idempotency Check)": {
+      "main": [
+        [
+          {
+            "node": "Render Already-Decided Audit Page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Write Commission Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Already-Decided Audit Page": {
+      "main": [
+        [
+          {
+            "node": "Respond Already Decided HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Decision Confirmation HTML": {
+      "main": [
+        [
+          {
+            "node": "Respond Confirmation HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "commissions"
+    },
+    {
+      "name": "slack-webhook"
+    },
+    {
+      "name": "idempotency"
+    }
+  ]
+}

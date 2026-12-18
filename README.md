@@ -1,5 +1,6 @@
 # Two-Way Interactive Slack Approval Engine (Sales Commissions)
 
+[![CI](https://github.com/alabahri/n8n-slack-commission-approval-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/alabahri/n8n-slack-commission-approval-engine/actions/workflows/ci.yml)
 ![n8n](https://img.shields.io/badge/n8n-2_Workflows-EA4B71?style=flat-square&logo=n8n&logoColor=white)
 ![Slack Interactive](https://img.shields.io/badge/Slack-One_Click_Approval-4A154B?style=flat-square&logo=slack&logoColor=white)
 ![HubSpot CRM](https://img.shields.io/badge/HubSpot-Idempotency_Lock-FF7A59?style=flat-square&logo=hubspot&logoColor=white)
@@ -34,8 +35,6 @@ Paying per-meeting sales commissions manually creates friction and financial lea
 ---
 
 ## Visual Architecture
-
-![Workflow Architecture](docs/workflow-diagram.png)
 
 ### Two-Way Audit & Decision Flow
 
